@@ -1,0 +1,16 @@
+run,workload,policy,q,hints,seed,nprocs,makespan_us,ctx_switches,sched_us
+1,scale14,hint-aging50-agestep,10,on,1,15,9058823,2313,23359
+2,scale14,hint-aging50-agestep,10,on,2,15,9058254,2313,23360
+3,scale14,hint-aging50-agestep,10,on,3,15,9058206,2315,23397
+4,scale14,hint-aging50-agestep,10,on,4,15,9057583,2285,22982
+5,scale14,hint-aging50-agestep,10,on,5,15,9058620,2332,23632
+6,scale14,hint-aging5-agestep,10,on,1,15,9120447,9182,105324
+7,scale14,hint-aging5-agestep,10,on,2,15,9122039,9180,105561
+8,scale14,hint-aging5-agestep,10,on,3,15,9122001,9176,105526
+9,scale14,hint-aging5-agestep,10,on,4,15,9121997,9175,105518
+10,scale14,hint-aging5-agestep,10,on,5,15,9122008,9179,105514
+11,scale14,hint-aging2-agestep,10,on,1,15,9123997,9181,110051
+12,scale14,hint-aging2-agestep,10,on,2,15,9124040,9181,110077
+13,scale14,hint-aging2-agestep,10,on,3,15,9124066,9181,110110
+14,scale14,hint-aging2-agestep,10,on,4,15,9124033,9179,110073
+15,scale14,hint-aging2-agestep,10,on,5,15,9124021,9181,110050

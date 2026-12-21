@@ -1,0 +1,19 @@
+# Why did graded aging remove the scale10 tail entirely (F23, G1)?
+# HYPOTHESIS, WRITTEN BEFORE RUNNING: under graded aging a waiting CPU thread
+# first rises to level 1, where it outranks every other CPU thread (level 2), so
+# it runs before waiting long enough to reach level 0. CPU threads therefore never
+# tie with the interactive thread. That holds only while one aging period is
+# shorter than a CPU thread's typical wait but two periods are longer than the
+# wait after promotion. 5 seeds.
+# PREDICTIONS:
+#   A1. Replication: scale10, agestep, aging=100: interactive p95 <= 100 us.
+#   A2. Short periods bring the tail back: scale10, agestep, aging=25: p95 > 100 us
+#       (two periods = 50 ms, shorter than the wait even after promotion).
+#   A3. More competitors bring it back at the default period: scale14 (14 CPU
+#       threads), agestep, aging=100: p95 > 100 us.
+#   A4. Default (jump) aging is worse than graded at scale14 too.
+repeat 5 bench scale10 hint agestep=1
+repeat 5 bench scale10 hint agestep=1 aging=50
+repeat 5 bench scale10 hint agestep=1 aging=25
+repeat 5 bench scale14 hint agestep=1
+repeat 5 bench scale14 hint

@@ -1,0 +1,19 @@
+timing=icount shift=3,sleep=off
+cpu=default
+bin=target/x86_64-unknown-none/release/bootimage-aetheros_kernel.bin
+
+# Second hypothesis for hfair16's delays (H1 of hfair16_gran.txt failed; the
+# delays all fall on the interactive program's last wake-ups, 27-29 of 30).
+# HYPOTHESIS, WRITTEN BEFORE RUNNING: long slices spread the CPU-bound threads'
+# vruntimes widely; the interactive program's own vruntime grows ~0.5 ms per
+# wake-up and eventually passes the laggards, after which fair-share ordering
+# makes it wait behind them. 5 seeds, swcost 0.
+#   J1. scale10 hfair4 (4x slices, narrower spread): no interactive wake-up >= 1 ms
+#       in any seed.
+#   J2. scale10 hfair32: at least as many delayed (>= 1 ms) wake-ups as hfair16,
+#       and the first one comes earlier (position < 27).
+#   J3. scale10 hfair16: every delayed wake-up is at position >= 20.
+repeat 5 bench scale10 hfair
+repeat 5 bench scale10 hfair16
+repeat 5 bench scale10 hfair32
+poweroff

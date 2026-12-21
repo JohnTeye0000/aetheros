@@ -140,6 +140,14 @@ pub struct Config {
     pub iotop: bool,
     /// `hint`: graded aging, one level per aging period (`agestep=1`).
     pub agestep: bool,
+    /// `eevdf`/`heevdf`: slice request (ms).
+    pub eslice: u64,
+    /// Diagnostic scheduler trace to serial (`trace=1`); never for results.
+    pub trace: bool,
+    /// Simulated per-switch cost in microseconds (`swcost=`).
+    pub swcost: u64,
+    /// `hverify`: burst length (ms) that separates short from long.
+    pub verify: u64,
 }
 
 pub const WORKLOADS: &str = "cpu4  mixed  interactive  all  scale<N>  mix:C,W,I  mix2:C,W,I  fpu  files:a.axe+b.axe+...";
@@ -245,6 +253,10 @@ pub fn parse(args: &str) -> Result<Config, &'static str> {
         hscale: true,
         iotop: false,
         agestep: false,
+        eslice: scheduler::DEFAULT_EEVDF_SLICE_MS,
+        trace: false,
+        swcost: 0,
+        verify: scheduler::DEFAULT_VERIFY_MS,
     };
     for tok in it {
         // `hfair8` = hfair with an 8x slice multiplier; plain `hfair` = default.
@@ -265,6 +277,14 @@ pub fn parse(args: &str) -> Result<Config, &'static str> {
             cfg.floor = v.parse().ok().filter(|n| *n >= 1).ok_or("floor= must be >= 1 (ms)")?;
         } else if let Some(v) = tok.strip_prefix("hscale=") {
             cfg.hscale = v != "0";
+        } else if let Some(v) = tok.strip_prefix("verify=") {
+            cfg.verify = v.parse().ok().filter(|n| *n >= 1).ok_or("verify= must be >= 1 (ms)")?;
+        } else if let Some(v) = tok.strip_prefix("swcost=") {
+            cfg.swcost = v.parse().ok().filter(|n| *n <= 10_000).ok_or("swcost= must be 0-10000 (us)")?;
+        } else if let Some(v) = tok.strip_prefix("trace=") {
+            cfg.trace = v != "0";
+        } else if let Some(v) = tok.strip_prefix("eslice=") {
+            cfg.eslice = v.parse().ok().filter(|n| *n >= 1).ok_or("eslice= must be >= 1 (ms)")?;
         } else if let Some(v) = tok.strip_prefix("agestep=") {
             cfg.agestep = v != "0";
         } else if let Some(v) = tok.strip_prefix("iotop=") {
@@ -323,6 +343,10 @@ pub fn run(cfg: &Config) {
     scheduler::set_fair_floor_ms(cfg.floor);
     scheduler::set_hint_shape(cfg.hscale, cfg.iotop);
     scheduler::set_hint_age_step(cfg.agestep);
+    scheduler::set_eevdf_slice_ms(cfg.eslice);
+    scheduler::set_sched_trace(cfg.trace);
+    scheduler::set_switch_cost_us(cfg.swcost);
+    scheduler::set_verify_ms(cfg.verify);
     scheduler::set_quantum_ms(cfg.quantum);
     without_interrupts(|| RESULTS.lock().clear());
     QUIET.store(true, Ordering::SeqCst);
@@ -389,6 +413,9 @@ pub fn run(cfg: &Config) {
     if cfg.policy == Policy::Hinted && !cfg.hscale {
         label = alloc::format!("{}-flatq", label);
     }
+    if cfg.policy.is_eevdf() && cfg.eslice != scheduler::DEFAULT_EEVDF_SLICE_MS {
+        label = alloc::format!("{}-slice{}", label, cfg.eslice);
+    }
     if cfg.policy == Policy::Hinted && cfg.agestep {
         label = alloc::format!("{}-agestep", label);
     }
@@ -414,6 +441,12 @@ pub fn run(cfg: &Config) {
     }
     if matches!(cfg.policy, Policy::Mlfq | Policy::HintedMlfq) && cfg.boost != scheduler::DEFAULT_BOOST_MS {
         label = alloc::format!("{}-boost{}", label, cfg.boost);
+    }
+    if cfg.policy == Policy::HintVerify && cfg.verify != scheduler::DEFAULT_VERIFY_MS {
+        label = alloc::format!("{}-verify{}", label, cfg.verify);
+    }
+    if cfg.swcost > 0 {
+        label = alloc::format!("{}-sw{}", label, cfg.swcost);
     }
     // Workload names may contain commas (mix:4,3,3), which would break the CSV
     // lines; the host sees them with ';' instead (mix:4;3;3).
@@ -590,9 +623,14 @@ AUTORUN,start");
 /// Run one program file to completion, bracketing its output with markers a
 /// test harness can split on: `PROG,<file>,begin` ... `PROG,<file>,end,<status>`.
 fn exec_file(file: &str, args: &str) {
-    let parsed = crate::fs::read(file)
-        .ok_or("no such file")
-        .and_then(|t| crate::usermode::parse_axe_full(&t));
+    // A file of that name first; otherwise a built-in program (so test scripts
+    // can run the fault-containment demos like `hlt` and `poke`).
+    let parsed = match crate::fs::read(file) {
+        Some(t) => crate::usermode::parse_axe_full(&t),
+        None => crate::usermode::builtin(file)
+            .map(|b| (b.to_vec(), crate::usermode::builtin_hint(file)))
+            .ok_or("no such file or built-in program"),
+    };
     serial_println!("PROG,{},begin", file);
     match parsed {
         Err(e) => { serial_println!("\nPROG,{},end,error:{}", file, e); }

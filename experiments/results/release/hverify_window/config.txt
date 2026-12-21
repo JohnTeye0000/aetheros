@@ -1,0 +1,15 @@
+timing=icount shift=3,sleep=off
+cpu=default
+bin=target/x86_64-unknown-none/release/bootimage-aetheros_kernel.bin
+
+# Follow-up to hverify.txt's failed V4. HYPOTHESIS, WRITTEN BEFORE RUNNING: a
+# mislabelled program starts each burst at its (wrong) interactive level and is
+# demoted only after VERIFY_MS of CPU, so the neighbour waits up to that window.
+#   W1. verify=1: p_int's p95 next to p_trick and p_opaque <= 1.1 ms (from ~1.7 ms).
+#   W2. verify=1, all, WRONG hints: interactive p95 still <= 100 us.
+#   W3. verify=1 doesn't fix the io process under wrong hints (p95 still >= 50 ms):
+#       its 4.8 ms bursts never count as short.
+repeat 5 bench files:p_cpu.axe+p_cpu.axe+p_trick.axe+p_int.axe hverify verify=1
+repeat 5 bench files:p_cpu.axe+p_cpu.axe+p_opaque.axe+p_int.axe hverify verify=1
+repeat 5 bench all hverify hints=wrong verify=1
+poweroff

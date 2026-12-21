@@ -2,7 +2,7 @@
 
 This is the working document for a small systems study built on the AetherOS
 kernel. It says what the question is, what has been built to answer it, what has
-actually been measured so far, and — just as importantly — what has **not** been
+actually been measured so far, and, just as important, what has **not** been
 done yet.
 
 ## The question
@@ -48,10 +48,12 @@ Sub-questions:
   hint influence only slice length, never priority, keeps fair queuing's
   latency and recovers most of the hint scheduler's context-switch savings, and a
   wrong hint can't hurt latency. Supported (F9), but this was formulated *after*
-  looking at the data that suggested it, so it needs confirmation on workloads I
-  haven't tuned against.
+  looking at the data that suggested it. It was then tested on 30 random workloads
+  with predictions committed first (F15): the switch-count ordering held in 60/60
+  mix-batches, and wrong-hint robustness in 17/21 mixes (every miss was the
+  tick-collision floor of F16).
 
-## What has been built (Stage 35 of the kernel)
+## What has been built
 
 | piece | where |
 |---|---|
@@ -59,7 +61,8 @@ Sub-questions:
 | per-thread accounting: response time, CPU time, ready-wait time, every wake-up latency | `src/scheduler.rs` |
 | real blocking (wait queues keyed by event) instead of sleep-and-poll | `scheduler::block_current` / `wake_all` |
 | idle thread that never takes a time slice | `scheduler::pick` |
-| four policies, switchable at runtime | `rr`, `hint`, `mlfq`, `hmlfq` |
+| nine policies, switchable at runtime | `rr`, `hint`, `mlfq`, `hmlfq`, `fair`, `hfair`, `eevdf`, `heevdf`, `hverify` (`src/scheduler.rs`) |
+| per-run knobs for every policy constant (`q=`, `aging=`, `agestep=`, `hscale=`, `iotop=`, `boost=`, `levels=`, `gran=`, `credit=`, `lag=`, `floor=`, `hfairN`) | `src/bench.rs` |
 | hints carried in the program file (`hint=cpu\|io\|interactive`) | `usermode::parse_axe_full` |
 | benchmark workloads `wcpu`, `wio`, `wint` | ring-3 programs in `src/usermode.rs` |
 | `bench` command, autorun scripts, CSV output | `src/bench.rs` |
@@ -676,6 +679,215 @@ So graded aging is the better default for `hint` when hints are usually right,
 and worse when they're wrong. It doesn't change the central comparison: `hfair`
 needs no aging at all and keeps ~3 us with wrong hints (F9).
 
+### Why graded aging works (F24)
+
+F23's G1 failed in the good direction and was left unexplained. Two rounds of
+pre-registered tests followed (`plans/agestep_why.txt`, `plans/agestep_why2.txt`,
+40 runs).
+
+**Round 1 got the mechanism wrong.** I guessed a promoted CPU thread still waits
+long enough to climb to the top unless the period is long, so shorter periods
+(A2) and more competitors (A3) should bring the tail back. Both failed: 4 us
+at a 25 ms period, 6 us with 14 competitors (A1 replication and A4, jump aging
+worse at scale14 with 5.8 ms vs 6 us, held).
+
+**The code showed why.** `on_tick` preempts whenever a *waiting* thread outranks
+the *running* one, and a running CPU thread is always ranked at its hint level
+(2). A CPU thread promoted to level 1 therefore runs within about one tick, so
+it never waits the second period it needs to reach level 0 and tie with the
+interactive thread. Jump aging sends it straight to level 0, which is the tie.
+
+**Round 2 tested that mechanism and all four predictions held.** The tail can
+return only when the threads promoted together, served about 1 ms each, take
+longer than one aging period:
+
+| scale14, graded aging | interactive p95 | switches |
+|---|---|---|
+| period 50 ms | 6 us | 2,312 |
+| period 5 ms | **11.6 ms** | 9,178 |
+| period 2 ms | **13.0 ms** | 9,181 |
+
+So graded aging is safe only while the aging period is much longer than (number
+of CPU-bound threads) x (tick length). Below that it brings the tail back and
+quadruples context switches. That's another constant the hint design depends on,
+and another argument for `hfair`, which needs no aging.
+
+### Against EEVDF, Linux's current scheduler (F25)
+
+The study's main baseline, `fair`, approximates CFS, which Linux replaced in 2023
+(kernel 6.6) with EEVDF. So I added `eevdf`: each thread requests a slice (3 ms by
+default, `eslice=`), its virtual deadline is vruntime + request, and the eligible
+thread (vruntime at most the runnable average) with the earliest deadline runs. A
+request is renewed when the thread's vruntime reaches its deadline. I also added
+`heevdf`, where a `cpu` hint only multiplies the request by 4. That mirrors both
+`hfair` and Linux's newer per-task slice attribute. Simplifications: no weights,
+lag isn't preserved across sleep (woken threads get `fair`'s sleeper credit), and
+requests are whole ticks. `plans/eevdf.txt`, 70 runs, 5 seeds, predictions written
+before any EEVDF run. `fair` lines rerun as a regression check matched the old data
+within 0.2%.
+
+**These numbers come from the corrected implementation.** The first run used an
+`eevdf` with a bug (stale deadlines after preemption; see "Measurement problems"
+and devlog 050). It was fixed and both EEVDF studies rerun. The predictions are
+unchanged, but the second scoring is not blind, because I had seen the first run.
+
+| | fair | eevdf | heevdf | hint |
+|---|---|---|---|---|
+| `all` interactive p95 | 3 us | 4 us | 4 us | 2 us |
+| `all` io p95 | 1.2 ms | **3 us** | **4 us** | 0.69 ms |
+| `scale10` interactive p95 | 6 us | 7 us | 8 us | 3.6 ms |
+| `cpu4` switches | 1,297 | 765 | 220 | 85 |
+| `scale10` switches | 6,572 | 2,031 | **631** | 620 |
+| `all`, WRONG hints, interactive p95 | - | - | **3.0 ms** | 106 ms |
+
+* **E1, E2, E3, E5, E6 held.** EEVDF matches `fair` on interactive latency (4-7 us).
+  Its switch count follows the request length (2.5x at 1 ms, 0.53x at 6 ms), and
+  makespan stays within 0.7%. With correct hints, `heevdf` comes within 2% of the
+  hint scheduler's switch count at ten competitors (631 vs 620) while keeping 8 us
+  interactive and 4 us io latency. Against Linux's current algorithm, the central
+  result holds: runtime measurement gives the latency, and the hint's useful job
+  is sizing slices.
+* **E4 failed, and why matters.** I predicted wrong hints couldn't hurt `heevdf`,
+  as with `hfair`. They did: the interactive program, wrongly hinted `cpu`, saw
+  3.0 ms. In EEVDF a longer request means a *later virtual deadline*, so slice
+  length and urgency are coupled on purpose, and a "long-slice" hint also says
+  "not urgent". In `hfair` slice length never affects who runs, which is why it
+  stayed at 3 us.
+* **Unpredicted:** EEVDF's short requests give a just-woken io thread an early
+  deadline: 3-4 us against `fair`'s 1.2 ms in `all`.
+
+### EEVDF out of sample (F26)
+
+F25's EEVDF results on the 30 random workloads (`plans/eevdf_mix_*.txt`, 360 runs,
+predictions written first, scored by `eevdf_mix.py`, report
+`report_release/eevdf_mix.md`). Corrected implementation, as in F25.
+
+* **R2 held:** plain `eevdf` gave <= 100 us in 13/13 mixes with one or two
+  interactive processes.
+* **R4 held:** `eevdf` switched less than `fair` in 22/22 mixes with >= 4 CPU-bound
+  processes (about 3x less at 8).
+* **R1 failed narrowly:** `heevdf` switched no more than `eevdf` in 28/30 mixes.
+  The exceptions are the lightest mixes (one CPU-bound process).
+* **R3 failed:** wrong hints pushed `heevdf`'s interactive p95 above 1 ms in 21/21
+  mixes, as predicted, but not "below 20 ms everywhere". The harm grows with the
+  number of long-request competitors: 3 ms with two CPU-bound processes, 14 ms
+  with six, **37 ms** with eight. F25's single-workload 3 ms understates it.
+* With correct hints, `heevdf` stayed at 4-8 us in every mix with one or two
+  interactive processes.
+
+**Consequence for the design argument:** both hint-as-slice designs give the
+switch savings with microsecond latency when hints are right. Only `hfair`
+is also harmless when hints are wrong, because only there is slice length kept
+separate from the order in which threads run. Linux's per-task slice attribute
+has EEVDF's coupling by design.
+
+### When switches cost something (F27)
+
+The emulator charges almost nothing for a context switch, but real hardware
+pays to refill caches and TLBs, so F7's "fewer switches" could matter more or
+less than it looks. `swcost=N` spends N us on every switch, charged to the
+incoming thread as refill would be. That's a stand-in with a uniform cost, not a
+cache model. `plans/swcost.txt`, 162 runs, 3 seeds, predictions written first,
+scored by `swcost.py`, report `report_release/swcost.md`.
+
+| makespan (ms), scale10 | 0 us | 50 us | 200 us |
+|---|---|---|---|
+| fair | 6,518 | 6,870 (+5.4%) | 8,193 (+25.7%) |
+| eevdf | 6,489 | 6,593 | 6,929 (+6.8%) |
+| hint | 6,458 | 6,489 | 6,585 (+2.0%) |
+| hfair16 | 6,466 | 6,490 | 6,562 |
+| heevdf | 6,475 | 6,507 | 6,604 |
+
+* **C2-C5 held.** At 200 us per switch, `fair` is 24% slower than `hint` at ten
+  competitors. `hfair16` and `heevdf` stay within 1.2% of `hint` (C3). `eevdf`
+  pays about a quarter of `fair`'s penalty (C5). Interactive latency under `fair`
+  is unaffected (3-6 us, C4).
+* **C1 failed for one case, in an informative way.** I predicted each policy's
+  penalty would be about (switch count at zero cost) x cost. That held within 12%
+  everywhere except `fair` at scale10 and 200 us: +1,675 ms against 1,314
+  predicted. The cost feeds back. Slower switches stretch the run, and
+  `fair`'s short slices then produce more switches (6,572 to 8,243).
+* **Unpredicted:** `hfair16` at scale10 had occasional 2-4 ms interactive
+  delays (in some seeds at every cost), while `heevdf` stayed at 8 us in all
+  nine runs.
+
+**What this changes:** F7 called the switch savings "not throughput". With
+switches costing tens to hundreds of microseconds, they become throughput: up to
+a quarter of the run at ten competitors. That's the one regime where hints'
+contribution is large. It's also the regime this emulator can't measure
+directly. Whether real refill costs are in this range is a question for real
+hardware.
+
+### hfair16's late delays: bounded, not explained (F28)
+
+F27 showed `hfair16` (16x slices) occasionally delaying the interactive program by
+2-4 ms at scale10. Two pre-registered explanations followed.
+
+* **Wake-up granularity?** (`plans/hfair16_gran.txt`, 10 runs.) H1 failed: with
+  `gran=0` the delays remained (2 ms in 3 of 5 seeds). H2 (delays present by
+  default) and H3 (gran changes makespan < 1%, switches < 10%) held.
+* **vruntime spread from long slices?** Every delay fell on the interactive
+  program's *last* wake-ups (positions 27-29 of 30), so I guessed that its own
+  vruntime eventually passes CPU-bound threads left far behind by 16 ms slices
+  (`plans/hfair_spread.txt`, 15 runs). J1 held: default `hfair` (4x) had zero
+  delayed wake-ups. J3 held: hfair16's delay was late (position 29). J2 failed:
+  `hfair32` was no worse than `hfair16` (one delay, same position). The effect needs
+  long slices but doesn't grow with them, so the spread mechanism isn't confirmed.
+
+**A per-tick trace then showed the mechanism** (an observation, not a
+pre-registered test). At a delayed wake-up, several CPU-bound threads had barely
+run: vruntimes of 2-3 ms, against 16 ms for the rest. The interactive program's own
+vruntime climbs about 0.7 ms per wake-up and reaches theirs near its 28th
+wake-up. From then on those laggards are, correctly, the least-served threads,
+so `hfair` serves each for a tick or two before the interactive program. That
+fits all three results. With 4x slices every CPU thread has run well past 3 ms by
+then (J1). The catch-up point depends on the interactive program's own CPU use,
+not on the multiplier (J2). And it comes late (J3).
+
+Status: bounded (at most the last three wake-ups, at most 4 ms), absent at the
+default multiplier, and a consequence of fair-share ordering, not a bug. Why long
+slices leave some threads barely run for ~400 ms isn't established.
+
+### Trust but verify: hints checked against behaviour (F29)
+
+A new design aimed at the hint scheduler's weakness, wrong hints. `hverify` keeps
+`hint`'s priority levels, slice scaling and aging, but checks each hint against
+what the thread does. A thread that has run more than `verify=` ms (default 2)
+since it last blocked counts as cpu. A thread whose last completed burst was
+that short counts as interactive. The hint decides only before there is any
+behaviour to go on. `plans/hverify.txt`, 70 runs, predictions written before
+any `hverify` run; `hint` rerun alongside on the same image.
+
+| | hint | hverify |
+|---|---|---|
+| `all`, correct hints: interactive p95 / switches | 2 us / 153 | 3 us / 150 |
+| `all`, WRONG hints: interactive p95 | **106 ms** | **3 us** |
+| `pl_phase`: the phase-changing program's p95 | **65 ms** | **2 us** |
+| `cpu4` switches | 85 | 85 |
+| `scale10` interactive p95 | 3.6 ms | 3.6 ms |
+| neighbour of `p_trick` / `p_opaque` (classifier wrong) | 0.73 / 0.66 ms | **1.74 / 1.66 ms** |
+| `all`, WRONG hints: io p95 | 116 ms | 100 ms |
+
+* **V1, V2, V3, V5, V6, V7 held.** With correct hints, verification costs nothing
+  (same latency, same switches). With wrong hints, the interactive program goes
+  from 106 ms to 3 us. The program that changes behaviour halfway, which defeated
+  every static hint (F6), goes from 65 ms to 2 us. As predicted, aging's tail at
+  scale10 is untouched (V6), because verification doesn't change aging.
+* **V4 failed.** The interactive neighbour of a mislabelled program fared *worse*
+  (1.7 ms against hint's 0.7 ms). My explanation was that the mislabelled program
+  runs at top priority for the whole verification window before being caught. A
+  follow-up with predictions first (`plans/hverify_window.txt`, 15 runs) refuted
+  it. Halving the window made the neighbour worse again (2.0 ms, W1 failed), while
+  W2 (wrong hints still fixed at 1 ms) and W3 held. The cause is open.
+* **Not fixed: io with wrong hints** stays at 100 ms (W3 held). Its 4.8 ms bursts
+  never count as short, so it falls back to its wrong hint and waits for aging.
+
+**What it means:** behaviour-checked hints keep the hint scheduler's efficiency
+and remove its worst failure (wrong hints on interactive programs), but they
+introduce a new, smaller cost next to mislabelled bursty programs that I can't yet
+explain. `hfair` still needs no verification at all, so it remains the simplest
+robust design.
+
 ### What this changes about the research question
 
 The question was "can compiler-derived information help the scheduler?" The
@@ -687,14 +899,18 @@ answer these data support is narrower than the first one I wrote:
 3. What a hint can still add is knowledge about the *future* that measurement
    lacks: "this process will want the CPU for a long time, so don't switch it
    out every millisecond" (F7, F9), and moderate I/O-bound latency gains (F8).
+   F21-F22 narrow this further: every policy's switch count follows its slice
+   lengths, so a hint's contribution is *which* threads get long slices, not a
+   saving unavailable any other way (fair with a 5 ms floor also cuts switches
+   5x, for every thread).
 4. The robust way to use a hint is to let it influence only an efficiency
    parameter, never priority (F9). The hint-as-priority design has a failure
    mode (F4, F6, F10) that this one doesn't.
 
 **What this does *not* show.** That any of this holds against the real Linux
 scheduler (`fair` is my approximation of CFS: no weights, no nice levels, one
-CPU, no group scheduling, no EEVDF deadlines, and its wake-up granularity and
-sleeper credit are scaled defaults, not swept). That it holds on real hardware,
+CPU, no group scheduling, no EEVDF deadlines; its own constants were swept in
+F14 and F21). That it holds on real hardware,
 with real I/O devices or real interactive users: the emulator charges every
 instruction the same, there are no caches, and a context switch costs far less
 than on a real machine. That 3 us vs 10 ms matters to anyone. And the
@@ -758,7 +974,14 @@ Devlog 035 has the details. The harness itself had to be debugged:
   depending on the order of lines in the plan. Found by a seed-for-seed regression
   check (`compare_runs.py`) after adding new knobs. It's fixed (`reset_counters`),
   the order effect is now at most one tick, and **every plan was rerun on the
-  fixed image** (devlog 045);
+  fixed image** (devlog 045). `results/release/regression_knobs` is kept as
+  recorded: it is the pre-fix check that exposed the bug;
+* **The first `eevdf` implementation renewed slice requests by counting
+  consecutive ticks.** A thread preempted mid-request kept a deadline that fell
+  into its own past, and that stale deadline blocked woken threads from
+  preempting it (3-10 ms interactive latency in some random mixes). Found with
+  a per-tick scheduler trace (`trace=1`), fixed by renewing the request when
+  vruntime reaches the deadline, and both EEVDF studies rerun (devlog 050);
 * "stalls" that turned out to be the **host laptop entering Modern Standby**
   (matched to the second against the Windows event log). Completed runs are
   unaffected, because `-icount` guest time counts instructions. Interrupted
@@ -784,16 +1007,17 @@ Devlog 035 has the details. The harness itself had to be debugged:
    source: that tests the compiler half. The classifier is a simple heuristic
    with stated thresholds, not a general program analysis. Two PlainLang
    programs (`p_phase`, `p_trick`) were written specifically to fool it.
-4. **Policy design choices matter, and F11-F13 show how much.** `hint`'s aging,
-   MLFQ's boost and `fair`'s granularity and credit are swept now (F11-F14;
-   `fair` turned out to be insensitive). Not swept: the 3 MLFQ levels, the
-   hint-to-level mapping, `hint`'s quantum scaling, and `fair`'s slice
-   floor (both now swept, F21). Any of them could move conclusions the way the boost period did. Results depend on Q = 10 ms, 3 levels,
-   200 ms boost, 100 ms aging. The quantum sweep varies Q; the others are fixed
-   for now and should be swept before strong claims are made.
+4. **Policy design choices matter, and F11-F13 and F21-F23 show how much.**
+   Every constant in every policy has now been swept: the quantum, `hint`'s
+   aging threshold, aging style, slice scaling and level map, MLFQ's boost and
+   depth, and `fair`'s granularity, credit, slice-lag rule and slice floor.
+   Several moved the baselines a lot (MLFQ's interactive latency spans 1 us to
+   19 ms across its constants). The main tables use the defaults stated in
+   "The policies"; a differently tuned baseline would give different absolute
+   numbers.
 5. **Small scale.** One CPU, at most 15 processes, seconds-long runs.
 6. **The researcher wrote the baselines.** A hint scheduler beating a weak MLFQ
-   proves little, and F8 shows exactly that happening: against a CFS-style
+   proves little, and F5 shows exactly that happening: against a CFS-style
    baseline the interactive-latency advantage disappears. The `fair` policy
    closes the main gap a reviewer would raise, but it's still my approximation
    of CFS. Comparison against the real Linux scheduler (or at least a more
@@ -820,6 +1044,16 @@ Devlog 035 has the details. The harness itself had to be debugged:
 - [x] **MLFQ levels and fair's slice floor** (F21).
 - [x] **Hint-to-level mapping and `hint`'s slice scaling** (F22).
 - [x] **Report starvation properly** (F20): worst wake-up and a starvation audit in the main report; F13 qualified.
+- [x] **Explain F23's G1** (F24: per-tick preemption by level-1 waiters; holds while the aging period exceeds the promoted queue).
+- [x] **A switch-cost stand-in** (`swcost=`, F27).
+- [x] **Trace F28's late hfair16 delays** (laggard CPU threads; fair-share ordering, not a bug).
+- [ ] **Explain F29's neighbour cost** (hverify next to mislabelled bursty programs: 1.7-2.0 ms).
+- [ ] **Real hardware**: boot on a physical machine; caches and TLBs change what a
+  context switch costs, which is where hints' real benefit (F7) lies.
+- [x] **An EEVDF baseline** (F25), simplified (no weights or lag preservation).
+- [x] **Trace F26's `heevdf` anomaly**: an implementation bug, found with the scheduler trace and fixed (devlog 050).
+- [ ] **The real Linux scheduler** as a baseline.
+- [ ] **Real user programs** for the classifier, not generated ones (F17).
 - [ ] **Literature review**: reading the papers below and writing down, in your
   own words, what each one did and how this study differs. Needs to be done
   before claiming anything is novel.

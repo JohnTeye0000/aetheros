@@ -1,0 +1,31 @@
+{
+  "metadata": {
+    "title": "What Should the Scheduler Know? Compiler-Derived Behavioral Hints in a From-Scratch x86-64 Operating System",
+    "upload_type": "publication",
+    "publication_type": "preprint",
+    "description": "A CPU scheduler must guess how each program will behave, so it infers that behavior from how the program has run so far. A compiler sees the program before it runs. This work asks whether static knowledge from a compiler, delivered to the kernel as a declared behavioral hint, can replace or improve runtime inference, and when it should not be trusted. I built the complete stack from scratch: a preemptive x86-64 kernel in Rust; a native code generator for PlainLang, an English-like language, differentially tested on 232 programs inside the kernel; a static classifier that labels programs CPU-bound, I/O-bound or interactive; and a deterministic benchmark harness under instruction-counted emulation. Across more than 4,300 runs and nine policies, hint-driven scheduling reduced interactive wake-up latency from 7-10 ms (round-robin, MLFQ) to about 2 µs. However, CFS- and EEVDF-style schedulers with no hints matched it. Hints helped measurably with efficiency, cutting context switches by up to 14x at unchanged completion time. Used as priorities, wrong hints were costly (106 ms); a hybrid that uses hints only to size time slices held about 3 µs even with every hint wrong. The classifier matched measured behavior on 76% of 150 random programs, and every error underestimated demand. In the kernel, the direction of an error determined who paid for it. Predictions were committed before each experiment, and failures are reported alongside successes.",
+    "creators": [
+      {
+        "name": "Teye, John Harrison"
+      }
+    ],
+    "keywords": [
+      "operating systems",
+      "CPU scheduling",
+      "compiler hints",
+      "Rust",
+      "x86-64",
+      "MLFQ",
+      "CFS",
+      "EEVDF"
+    ],
+    "license": "cc-by-4.0",
+    "related_identifiers": [
+      {
+        "identifier": "https://github.com/JohnTeye0000/aetheros",
+        "relation": "isSupplementedBy",
+        "scheme": "url"
+      }
+    ]
+  }
+}

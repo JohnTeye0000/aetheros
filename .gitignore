@@ -11,3 +11,7 @@ Thumbs.db
 serialout.txt
 _diag_*.py
 /screen.png
+
+# Python bytecode from the experiment scripts
+__pycache__/
+*.pyc

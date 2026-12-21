@@ -26,6 +26,8 @@ pub struct Device {
     pub vendor_id: u16,
     pub device_id: u16,
     pub class: u8,
+    // Part of the device's identity; `lspci` names devices by class alone so far.
+    #[allow(dead_code)]
     pub subclass: u8,
 }
 

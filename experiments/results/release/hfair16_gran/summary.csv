@@ -1,0 +1,11 @@
+run,workload,policy,q,hints,seed,nprocs,makespan_us,ctx_switches,sched_us
+1,scale10,hfair16-sw200,10,on,1,11,6562621,477,3585
+2,scale10,hfair16-sw200,10,on,2,11,6561444,473,3556
+3,scale10,hfair16-sw200,10,on,3,11,6562471,478,3577
+4,scale10,hfair16-sw200,10,on,4,11,6561640,474,3560
+5,scale10,hfair16-sw200,10,on,5,11,6562217,477,3563
+6,scale10,hfair16-gran0-sw200,10,on,1,11,6563088,481,3599
+7,scale10,hfair16-gran0-sw200,10,on,2,11,6561406,473,3552
+8,scale10,hfair16-gran0-sw200,10,on,3,11,6562879,480,3596
+9,scale10,hfair16-gran0-sw200,10,on,4,11,6561642,474,3562
+10,scale10,hfair16-gran0-sw200,10,on,5,11,6562449,478,3578

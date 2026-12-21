@@ -193,6 +193,8 @@ pub fn list_tables(rsdp: &RsdpInfo) -> Vec<TableInfo> {
 /// What the MADT (the table with signature `"APIC"`) says about the machine's
 /// interrupt-controller topology — most usefully, how many CPU cores exist.
 pub struct MadtInfo {
+    // Decoded for the future APIC driver; nothing reads it yet.
+    #[allow(dead_code)]
     pub local_apic_address: u32,
     /// One entry per **enabled** processor local APIC — in practice, one per
     /// usable CPU core. This is the number a future multi-core kernel would

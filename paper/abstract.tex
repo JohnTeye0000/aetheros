@@ -29,10 +29,10 @@ on 232 programs inside the kernel; a static classifier that labels programs as C
 I/O-bound or interactive; and a deterministic benchmark harness running under
 instruction-counted emulation.
 
-Across more than 3{,}400 runs comparing six scheduling policies, hint-driven scheduling
+Across more than 4{,}300 runs comparing nine scheduling policies, hint-driven scheduling
 reduced interactive wake-up latency from 7--10\,ms under round-robin and multi-level feedback
-queues to roughly 2\,\textmu s. The central result, however, cuts against the premise: a
-CFS-style fair scheduler using \emph{no} hints matched that latency on hand-designed
+queues to roughly 2\,\textmu s. The central result, however, cuts against the premise:
+CFS- and EEVDF-style schedulers using \emph{no} hints matched that latency on hand-designed
 workloads. Where hints helped measurably was efficiency, reducing context switches by up to
 $14\times$ at unchanged total completion time. Used as priorities, wrong hints were costly
 (106\,ms latency). A hybrid design that uses hints only to size time slices kept latency near

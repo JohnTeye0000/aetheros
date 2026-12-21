@@ -36,9 +36,9 @@ I built the complete stack from scratch: a preemptive x86-64 kernel in Rust; a n
 generator for PlainLang, an English-like language, differentially tested on 232 programs
 inside the kernel; a static classifier that labels programs CPU-bound, I/O-bound or
 interactive; and a deterministic benchmark harness under instruction-counted emulation.
-Across more than 3{,}400 runs and six policies, hint-driven scheduling reduced interactive
-wake-up latency from 7--10\ms{} (round-robin, MLFQ) to about 2\us. However, a CFS-style fair
-scheduler with \emph{no} hints matched it. Hints helped measurably with efficiency, cutting
+Across more than 4{,}300 runs and nine policies, hint-driven scheduling reduced interactive
+wake-up latency from 7--10\ms{} (round-robin, MLFQ) to about 2\us. However, CFS- and EEVDF-style
+schedulers with \emph{no} hints matched it. Hints helped measurably with efficiency, cutting
 context switches by up to $14\times$ at unchanged completion time. Used as priorities, wrong
 hints were costly (106\ms); a hybrid that uses hints only to size time slices held about
 3\us{} even with every hint wrong. The classifier matched measured behavior on 76\% of 150
@@ -73,7 +73,7 @@ instrumentation that measures. No off-the-shelf stack gives that, so I built one
 
 \paragraph{Contributions.}
 \begin{enumerate}\setlength\itemsep{1pt}
-\item A full experimental platform: a from-scratch x86-64 kernel with six switchable
+\item A full experimental platform: a from-scratch x86-64 kernel with nine switchable
 scheduling policies and microsecond-resolution per-thread accounting, a compiler from
 PlainLang to native x86-64, a static behavior classifier, and an unattended,
 deterministic benchmark harness (\S\ref{sec:system}).
@@ -103,7 +103,7 @@ every thread, its response time (creation to first dispatch), turnaround, CPU ti
 ready but not running, and the latency of every single wake-up (woken to actually running).
 
 \subsection{Scheduling policies}
-All six policies are switchable at run time (Table~\ref{tab:policies}). The base quantum is
+All nine policies are switchable at run time (Table~\ref{tab:policies}). The base quantum is
 $Q=10$\ms{} unless stated.
 
 \begin{table}[t]
@@ -120,7 +120,11 @@ $>100$\ms{} are aged to the top. \\
 \pol{fair} & CFS-style: run the thread with least virtual runtime; slice
 $\max(Q/n,1\,\text{ms})$; sleeper credit; wake-up preemption. No hints. \\
 \pol{hfair} & \pol{fair}, but a thread hinted \texttt{cpu} gets a slice $k\times$ longer
-(default $k=4$). Hints never affect \emph{who} runs. \\ \bottomrule
+(default $k=4$). Hints never affect \emph{who} runs. \\
+\pol{eevdf} & EEVDF (Linux since 6.6): eligible thread with the earliest virtual deadline
+(vruntime + 3\ms{} request). \\
+\pol{heevdf} & \pol{eevdf}; a \texttt{cpu} hint makes the request $4\times$ longer. \\
+\pol{hverify} & \pol{hint}, but each hint is checked against measured CPU bursts. \\ \bottomrule
 \end{tabular}
 \caption{Scheduling policies.}\label{tab:policies}
 \end{table}
@@ -192,7 +196,10 @@ rule, which lifts a waiting CPU-bound thread straight to the interactive level. 
 it with graded aging (one level per 100\ms{} waited) removed that tail (3.6\ms{} to
 4\us) and two other anomalies traced to the same rule. The cost: a victim of wrong hints
 waits about twice as long before rescue (206\ms{} instead of 106\ms), though it is never
-starved. The mechanism behind \pol{fair}'s result is simple: a thread that sleeps has used little CPU, so its virtual
+starved. It works because a thread promoted one level preempts the running CPU-bound thread
+within a tick, before it can climb to the interactive level. Two pre-registered tests
+confirmed the limit this implies: with 14 CPU-bound threads and a 5\ms{} aging period, the
+tail returned (11.6\ms). The mechanism behind \pol{fair}'s result is simple: a thread that sleeps has used little CPU, so its virtual
 runtime is small and it is picked first. The scheduler measures what the hint declares.
 \pol{fair} also handles programs that break the hint scheduler. For a program interactive in
 one phase and CPU-bound in the next, \pol{hint} gives 65\ms{} latency and \pol{fair}
@@ -224,6 +231,14 @@ mixed (\texttt{all}) & 201 & 419 & 153 & 157 \\
 \caption{Context switches per run (means).}\label{tab:switches}
 \end{table}
 
+\finding{When switches cost something, the savings become throughput.} Because the
+emulator has no caches, I added a per-switch cost (\texttt{swcost}), charged to the
+incoming thread as cache refill would be. At 200\us{} per switch, \pol{fair} took 24\%
+longer than \pol{hint} with ten competitors, while the hint-as-slice designs stayed within
+1.2\% of \pol{hint}, and \pol{heevdf} kept 8\us{} interactive latency. Four of five
+pre-registered predictions held. The miss shows a feedback effect: costly switches stretch
+the run and produce yet more switches under \pol{fair} (6{,}572 to 8{,}243).
+
 \subsection{A hybrid: hints size slices, measurement picks who runs}
 In \pol{hfair}, a \texttt{cpu} hint only lengthens that thread's slice. Selection is still
 by virtual runtime, so a hint cannot delay anyone else by more than the slice factor. With
@@ -233,6 +248,22 @@ stays at 3--4\us. With \emph{wrong} hints, interactive latency stays at 3\us{} (
 optimization and nothing else. On PlainLang programs with compiler-derived hints,
 \pol{hfair} gives 0.003\ms{} interactive latency with about 45\% fewer switches than
 \pol{fair}.
+
+\subsection{Against EEVDF}
+Linux replaced CFS with EEVDF in 2023, so I added a simplified EEVDF (\pol{eevdf}) and a
+version in which a \texttt{cpu} hint only lengthens a thread's slice request
+(\pol{heevdf}), mirroring Linux's per-task slice attribute. EEVDF matched \pol{fair}'s
+interactive latency (4--7\us) and stayed at or below 100\us{} in all 13 random mixes with
+one or two interactive programs. With correct hints, \pol{heevdf} came within 2\% of
+\pol{hint}'s switch count with ten competitors (631 vs.\ 620) at 8\us{} latency. One
+pre-registered prediction failed instructively. With wrong hints, the mislabeled interactive
+program waited 3.0\ms{} under \pol{heevdf} (up to 37\ms{} with eight competitors on the
+random workloads), not 3\us{} as under \pol{hfair}. In EEVDF a longer request also means a
+later virtual deadline, so a long-slice hint necessarily signals ``not urgent''. Only
+\pol{hfair} keeps slice length separate from run order. A first version of \pol{eevdf}
+had a bug (stale deadlines after preemption) that a scheduler trace exposed; the
+numbers here come from the corrected implementation, rescored against the same
+predictions.
 
 \subsection{Out of sample: random workloads}
 Because \pol{hfair} was designed after seeing the data it explains, I tested it on 30
@@ -250,6 +281,17 @@ policies. Turning off aging restored \pol{hint}'s latency to 3--4\us{} in every 
 most two interactive processes. All four predictions of that follow-up held. The lesson:
 p95 latency is a fair summary only with one interactive process, because with several there
 is a floor that belongs to the workload, not to any scheduler.
+
+\subsection{Trust but verify}
+A last design keeps \pol{hint}'s priorities but checks each hint against measured behavior.
+A thread running more than 2\ms{} without blocking counts as CPU-bound, and one whose last
+burst was shorter counts as interactive. The hint decides only before there is any
+behavior to go on (\pol{hverify}). With correct hints it matched \pol{hint} (3\us, 150
+switches against 153). With wrong hints, the interactive program's latency fell from
+106\ms{} to 3\us. For the program that changes behavior halfway, it fell from 65\ms{} to 2\us.
+Five of seven pre-registered predictions held. The failure: next to a mislabeled bursty
+program, the interactive neighbor waited longer than under \pol{hint} (1.7 vs.\ 0.7\ms),
+and my explanation for this was refuted by a follow-up test.
 
 \section{How good is the compiler?}\label{sec:compiler}
 
@@ -302,8 +344,8 @@ kind for \pol{hfair}.
 pipelines or TLBs. Only relative comparisons are meaningful.
 \item \textbf{Synthetic workloads.} ``I/O'' is a timed sleep and ``user events'' arrive on
 fixed periods. The classifier corpus is generated, not written by real users.
-\item \textbf{An approximation of CFS.} \pol{fair} has no weights, nice levels, groups or
-EEVDF deadlines~\cite{eevdf}, and runs on one CPU.
+\item \textbf{Approximations of Linux.} \pol{fair} and \pol{eevdf}~\cite{eevdf} have no
+weights, nice levels or groups; \pol{eevdf} does not preserve lag across sleep. One CPU.
 \item \textbf{The author wrote the baselines.} Constant sweeps (boost, aging, granularity,
 sleeper credit, MLFQ depth, slice floor) showed some conclusions depend on such constants:
 MLFQ's interactive latency ranged from 4.4 to 18.8\ms{} with its number of levels alone.

@@ -1,0 +1,16 @@
+run,workload,policy,q,hints,seed,nprocs,makespan_us,ctx_switches,sched_us
+1,files:p_cpu.axe+p_cpu.axe+p_trick.axe+p_int.axe,hverify-verify1,10,on,1,4,1161017,145,599
+2,files:p_cpu.axe+p_cpu.axe+p_trick.axe+p_int.axe,hverify-verify1,10,on,2,4,1160881,144,593
+3,files:p_cpu.axe+p_cpu.axe+p_trick.axe+p_int.axe,hverify-verify1,10,on,3,4,1160887,144,595
+4,files:p_cpu.axe+p_cpu.axe+p_trick.axe+p_int.axe,hverify-verify1,10,on,4,4,1160862,143,585
+5,files:p_cpu.axe+p_cpu.axe+p_trick.axe+p_int.axe,hverify-verify1,10,on,5,4,1160873,143,588
+6,files:p_cpu.axe+p_cpu.axe+p_opaque.axe+p_int.axe,hverify-verify1,10,on,1,4,1158486,145,594
+7,files:p_cpu.axe+p_cpu.axe+p_opaque.axe+p_int.axe,hverify-verify1,10,on,2,4,1158491,144,590
+8,files:p_cpu.axe+p_cpu.axe+p_opaque.axe+p_int.axe,hverify-verify1,10,on,3,4,1158485,144,590
+9,files:p_cpu.axe+p_cpu.axe+p_opaque.axe+p_int.axe,hverify-verify1,10,on,4,4,1158470,143,584
+10,files:p_cpu.axe+p_cpu.axe+p_opaque.axe+p_int.axe,hverify-verify1,10,on,5,4,1158470,143,584
+11,all,hverify-verify1,10,wrong,1,4,1486230,147,543
+12,all,hverify-verify1,10,wrong,2,4,1484852,144,526
+13,all,hverify-verify1,10,wrong,3,4,1484853,144,529
+14,all,hverify-verify1,10,wrong,4,4,1485852,145,531
+15,all,hverify-verify1,10,wrong,5,4,1485852,145,534

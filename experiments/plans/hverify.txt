@@ -1,0 +1,28 @@
+# "Trust but verify" (hverify): hint's priorities, but each hint is checked against
+# measured behaviour. A thread running > 2 ms without blocking counts as cpu; one
+# whose last burst was <= 2 ms counts as interactive; the hint decides only before
+# there is any behaviour. Aging as in hint. 5 seeds; hint rerun alongside.
+# PREDICTIONS, WRITTEN BEFORE ANY hverify RUN (hint's known numbers in brackets):
+#   V1. all, correct hints: interactive p95 <= 10 us, switches within 15% of hint's [2 us, 153].
+#   V2. all, WRONG hints: interactive p95 <= 100 us [hint: 106 ms].
+#   V3. pl_phase: the phase-changing program's p95 <= 1 ms [hint: 65 ms].
+#   V4. pl_trick and pl_opaque (classifier wrong): the interactive neighbour p_int's
+#       p95 <= 100 us [hint: 0.73 / 0.65 ms].
+#   V5. cpu4: switches within 10% of hint's [85].
+#   V6. scale10: interactive p95 within +-50% of hint's [3.6 ms] -- verification
+#       doesn't touch the aging mechanism that causes it.
+#   V7. all, correct hints: io p95 within 2x of hint's [0.69 ms].
+repeat 5 bench all hint
+repeat 5 bench all hverify
+repeat 5 bench all hint hints=wrong
+repeat 5 bench all hverify hints=wrong
+repeat 5 bench cpu4 hint
+repeat 5 bench cpu4 hverify
+repeat 5 bench scale10 hint
+repeat 5 bench scale10 hverify
+repeat 5 bench files:p_cpu.axe+p_cpu.axe+p_phase.axe hint
+repeat 5 bench files:p_cpu.axe+p_cpu.axe+p_phase.axe hverify
+repeat 5 bench files:p_cpu.axe+p_cpu.axe+p_trick.axe+p_int.axe hint
+repeat 5 bench files:p_cpu.axe+p_cpu.axe+p_trick.axe+p_int.axe hverify
+repeat 5 bench files:p_cpu.axe+p_cpu.axe+p_opaque.axe+p_int.axe hint
+repeat 5 bench files:p_cpu.axe+p_cpu.axe+p_opaque.axe+p_int.axe hverify

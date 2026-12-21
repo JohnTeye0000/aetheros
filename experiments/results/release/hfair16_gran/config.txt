@@ -1,0 +1,16 @@
+timing=icount shift=3,sleep=off
+cpu=default
+bin=target/x86_64-unknown-none/release/bootimage-aetheros_kernel.bin
+
+# hfair16's occasional 2-4 ms interactive delays at scale10 (F27). WRITTEN BEFORE RUNNING.
+# Hypothesis from a trace: early in a run all vruntimes are close, and a woken
+# thread preempts only once it is more than the wake-up granularity (1 ms) behind
+# the running one. Under plain fair, 1 ms slices expire first; under hfair16 a
+# CPU-hinted thread holds a 16 ms slice, so granularity is the only exit.
+#   H1. scale10 hfair16 swcost=200 gran=0: interactive max wake-up <= 100 us in
+#       every seed.
+#   H2. scale10 hfair16 swcost=200 (default gran=1): at least one seed has max >= 2 ms.
+#   H3. gran=0 changes hfair16's makespan by < 1% and switches by < 10%.
+repeat 5 bench scale10 hfair16 swcost=200
+repeat 5 bench scale10 hfair16 swcost=200 gran=0
+poweroff

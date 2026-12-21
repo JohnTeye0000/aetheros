@@ -24,6 +24,7 @@ doing, and makes a given (workload, policy, seed) reproducible. Pass
 import argparse
 import csv
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -33,7 +34,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 KERNEL = os.path.dirname(HERE)
 DEFAULT_BIN = os.path.join(KERNEL, "target", "x86_64-unknown-none", "debug",
                            "bootimage-aetheros_kernel.bin")
-DEFAULT_QEMU = r"C:\Program Files\qemu\qemu-system-x86_64.exe"
+# QEMU from PATH; otherwise the Windows installer's default location.
+DEFAULT_QEMU = (shutil.which("qemu-system-x86_64")
+                or r"C:\Program Files\qemu\qemu-system-x86_64.exe")
 
 RESULT_FIELDS = ["run", "workload", "policy", "q", "hints", "seed", "pid", "prog", "hint",
                  "status", "response_us", "turnaround_us", "cpu_us", "wait_us", "switches",

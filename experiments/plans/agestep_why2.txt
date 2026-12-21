@@ -1,0 +1,15 @@
+# Second explanation for F23 G1, after agestep_why.txt's A2/A3 failed.
+# REVISED HYPOTHESIS, WRITTEN BEFORE RUNNING: on_tick preempts whenever a WAITING
+# thread outranks the RUNNING one, and a running CPU thread is always ranked at its
+# hint level (2). A CPU thread promoted to level 1 therefore runs within about one
+# tick, never waiting the second period it needs to reach level 0. The tail can only
+# return when the threads promoted at the same moment, served about 1 ms each, need
+# longer than one aging period: with ~14 CPU threads, periods of a few ms.
+# PREDICTIONS:
+#   B1. scale14, agestep, aging=5: interactive p95 > 100 us.
+#   B2. scale14, agestep, aging=2: p95 > 100 us.
+#   B3. scale14, agestep, aging=50: p95 <= 100 us (period >> 14 ticks).
+#   B4. context switches rise as the period shrinks (aging 50 < 5 < 2).
+repeat 5 bench scale14 hint agestep=1 aging=50
+repeat 5 bench scale14 hint agestep=1 aging=5
+repeat 5 bench scale14 hint agestep=1 aging=2

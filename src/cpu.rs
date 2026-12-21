@@ -40,26 +40,26 @@ pub const FEATURES: &[(bool, u32, &str)] = &[
 /// Ask the CPU to identify itself.
 pub fn identify() -> CpuInfo {
     // Leaf 0: max standard leaf (eax) + vendor string (ebx, edx, ecx).
-    let leaf0 = unsafe { __cpuid(0) };
+    let leaf0 = __cpuid(0);
     let mut vendor = [0u8; 12];
     vendor[0..4].copy_from_slice(&leaf0.ebx.to_le_bytes());
     vendor[4..8].copy_from_slice(&leaf0.edx.to_le_bytes());
     vendor[8..12].copy_from_slice(&leaf0.ecx.to_le_bytes());
 
     // Leaf 1: version info (eax) + feature flags (edx, ecx).
-    let leaf1 = unsafe { __cpuid(1) };
+    let leaf1 = __cpuid(1);
     let v = leaf1.eax;
     let stepping = (v & 0xF) as u8;
     let model = ((v >> 4) & 0xF) as u8;
     let family = ((v >> 8) & 0xF) as u8;
 
     // Extended brand string, only if the CPU advertises leaf 0x80000004.
-    let ext_max = unsafe { __cpuid(0x8000_0000) }.eax;
+    let ext_max = __cpuid(0x8000_0000).eax;
     let has_brand = ext_max >= 0x8000_0004;
     let mut brand = [0u8; 48];
     if has_brand {
         for (i, &leaf) in [0x8000_0002u32, 0x8000_0003, 0x8000_0004].iter().enumerate() {
-            let r = unsafe { __cpuid(leaf) };
+            let r = __cpuid(leaf);
             let base = i * 16;
             brand[base..base + 4].copy_from_slice(&r.eax.to_le_bytes());
             brand[base + 4..base + 8].copy_from_slice(&r.ebx.to_le_bytes());

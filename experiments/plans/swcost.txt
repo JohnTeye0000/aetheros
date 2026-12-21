@@ -1,0 +1,68 @@
+# What are fewer context switches worth when switches cost something? (F27)
+# swcost=N spends N us on every context switch, a stand-in for the cache and TLB
+# refill the emulator doesn't model (real refill costs are commonly put at
+# microseconds to tens of microseconds, workload-dependent). 3 seeds.
+# Reference switch counts at swcost=0: cpu4 fair 1297, hint 85, hfair16 92,
+# eevdf 765, heevdf 220; scale10 fair 6572, hint 620, eevdf 2031, heevdf 631.
+# PREDICTIONS, WRITTEN BEFORE RUNNING:
+#   C1. Each policy's makespan grows by about (its swcost=0 switch count) x cost,
+#       within +-25%, for fair and hint on cpu4 and scale10 at 50 and 200 us.
+#   C2. scale10 at 200 us: fair's makespan exceeds hint's by >= 15%.
+#   C3. hfair16 and heevdf stay within 3% of hint's makespan at 200 us (cpu4, scale10).
+#   C4. Interactive p95 in `all` under fair at 200 us is <= 400 us (a wake-up pays
+#       at most about one switch cost).
+#   C5. eevdf's makespan penalty at scale10 is 20-45% of fair's.
+repeat 3 bench cpu4 rr
+repeat 3 bench cpu4 rr swcost=50
+repeat 3 bench cpu4 rr swcost=200
+repeat 3 bench cpu4 fair
+repeat 3 bench cpu4 fair swcost=50
+repeat 3 bench cpu4 fair swcost=200
+repeat 3 bench cpu4 hint
+repeat 3 bench cpu4 hint swcost=50
+repeat 3 bench cpu4 hint swcost=200
+repeat 3 bench cpu4 hfair16
+repeat 3 bench cpu4 hfair16 swcost=50
+repeat 3 bench cpu4 hfair16 swcost=200
+repeat 3 bench cpu4 eevdf
+repeat 3 bench cpu4 eevdf swcost=50
+repeat 3 bench cpu4 eevdf swcost=200
+repeat 3 bench cpu4 heevdf
+repeat 3 bench cpu4 heevdf swcost=50
+repeat 3 bench cpu4 heevdf swcost=200
+repeat 3 bench scale10 rr
+repeat 3 bench scale10 rr swcost=50
+repeat 3 bench scale10 rr swcost=200
+repeat 3 bench scale10 fair
+repeat 3 bench scale10 fair swcost=50
+repeat 3 bench scale10 fair swcost=200
+repeat 3 bench scale10 hint
+repeat 3 bench scale10 hint swcost=50
+repeat 3 bench scale10 hint swcost=200
+repeat 3 bench scale10 hfair16
+repeat 3 bench scale10 hfair16 swcost=50
+repeat 3 bench scale10 hfair16 swcost=200
+repeat 3 bench scale10 eevdf
+repeat 3 bench scale10 eevdf swcost=50
+repeat 3 bench scale10 eevdf swcost=200
+repeat 3 bench scale10 heevdf
+repeat 3 bench scale10 heevdf swcost=50
+repeat 3 bench scale10 heevdf swcost=200
+repeat 3 bench all rr
+repeat 3 bench all rr swcost=50
+repeat 3 bench all rr swcost=200
+repeat 3 bench all fair
+repeat 3 bench all fair swcost=50
+repeat 3 bench all fair swcost=200
+repeat 3 bench all hint
+repeat 3 bench all hint swcost=50
+repeat 3 bench all hint swcost=200
+repeat 3 bench all hfair16
+repeat 3 bench all hfair16 swcost=50
+repeat 3 bench all hfair16 swcost=200
+repeat 3 bench all eevdf
+repeat 3 bench all eevdf swcost=50
+repeat 3 bench all eevdf swcost=200
+repeat 3 bench all heevdf
+repeat 3 bench all heevdf swcost=50
+repeat 3 bench all heevdf swcost=200

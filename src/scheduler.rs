@@ -173,6 +173,17 @@ pub enum Policy {
     Fair,
     /// `fair` plus hints that only SIZE time slices (never set priority).
     HintedFair,
+    /// EEVDF (Linux's scheduler since 6.6): the eligible thread with the
+    /// earliest virtual deadline runs.
+    Eevdf,
+    /// `eevdf` where a `cpu` hint only lengthens the thread's slice request
+    /// (like Linux's per-task slice attribute).
+    HintedEevdf,
+    /// `hint`, but each hint is checked against measured behaviour: a thread
+    /// running longer than VERIFY_MS without blocking counts as cpu, and one
+    /// whose last burst was short counts as interactive. The hint decides only
+    /// before there is any behaviour to go on.
+    HintVerify,
 }
 
 impl Policy {
@@ -184,6 +195,9 @@ impl Policy {
             Policy::HintedMlfq => "hmlfq",
             Policy::Fair => "fair",
             Policy::HintedFair => "hfair",
+            Policy::Eevdf => "eevdf",
+            Policy::HintedEevdf => "heevdf",
+            Policy::HintVerify => "hverify",
         }
     }
     pub fn parse(s: &str) -> Option<Policy> {
@@ -194,6 +208,9 @@ impl Policy {
             "hmlfq" => Policy::HintedMlfq,
             "fair" => Policy::Fair,
             "hfair" => Policy::HintedFair,
+            "eevdf" => Policy::Eevdf,
+            "heevdf" => Policy::HintedEevdf,
+            "hverify" => Policy::HintVerify,
             _ => return None,
         })
     }
@@ -204,12 +221,19 @@ impl Policy {
             3 => Policy::HintedMlfq,
             4 => Policy::Fair,
             5 => Policy::HintedFair,
+            6 => Policy::Eevdf,
+            7 => Policy::HintedEevdf,
+            8 => Policy::HintVerify,
             _ => Policy::RoundRobin,
         }
     }
-    /// Both virtual-runtime policies.
+    /// The virtual-runtime policies (they share vruntime accounting and
+    /// wake-up placement).
     pub fn is_fair(self) -> bool {
-        matches!(self, Policy::Fair | Policy::HintedFair)
+        matches!(self, Policy::Fair | Policy::HintedFair | Policy::Eevdf | Policy::HintedEevdf)
+    }
+    pub fn is_eevdf(self) -> bool {
+        matches!(self, Policy::Eevdf | Policy::HintedEevdf)
     }
     fn to_u8(self) -> u8 {
         match self {
@@ -219,6 +243,9 @@ impl Policy {
             Policy::HintedMlfq => 3,
             Policy::Fair => 4,
             Policy::HintedFair => 5,
+            Policy::Eevdf => 6,
+            Policy::HintedEevdf => 7,
+            Policy::HintVerify => 8,
         }
     }
 }
@@ -313,6 +340,13 @@ struct Thread {
     /// `fair`: CPU time used, adjusted on wake-up (TSC cycles). The fair
     /// policy always runs the runnable thread with the smallest.
     vruntime: u64,
+    /// `eevdf`: virtual deadline of the current slice request (0 = none yet).
+    deadline: u64,
+    /// CPU time used since the thread last blocked or slept (`hverify`).
+    burst: u64,
+    /// Length of the last completed burst, and whether there has been one.
+    last_burst: u64,
+    has_burst: bool,
 }
 
 impl Thread {
@@ -344,6 +378,10 @@ impl Thread {
             blocks: 0,
             lat: Vec::new(),
             vruntime: 0,
+            deadline: 0,
+            burst: 0,
+            last_burst: 0,
+            has_burst: false,
         }
     }
 
@@ -608,6 +646,69 @@ fn eff_vruntime(t: &Thread, now: u64) -> u64 {
 fn fair_place_woken(t: &mut Thread, min_vruntime: u64) {
     let credit = ms_cycles(quantum_ms()) * FAIR_CREDIT_PCT.load(Ordering::Relaxed) / 100;
     t.vruntime = t.vruntime.max(min_vruntime.saturating_sub(credit));
+    if policy().is_eevdf() {
+        t.deadline = t.vruntime + ms_cycles(eevdf_request_ms(t));
+    }
+}
+
+// --- `eevdf`: earliest eligible virtual deadline first -----------------------
+//
+// Each thread asks for a slice ("request", EEVDF_SLICE_MS). Its virtual deadline
+// is the vruntime at which that request would be served: vruntime + request. A
+// thread is ELIGIBLE when it has not received more than its share, i.e. its
+// vruntime is at most the average vruntime V of the runnable threads. Among
+// eligible threads the earliest deadline runs. Simplifications against Linux:
+// no weights, lag is not preserved across sleep (woken threads are placed with
+// `fair`'s bounded sleeper credit instead), and requests are whole 1 ms ticks.
+
+/// Diagnostic (`trace=1` in `bench`): when a woken thread is dispatched after
+/// waiting more than 1 ms, print every runnable thread's vruntime and deadline
+/// to serial. Off by default; printing changes timing, so traced runs are
+/// for diagnosis only, never for results.
+static SCHED_TRACE: AtomicBool = AtomicBool::new(false);
+/// Simulated cost of a context switch in microseconds (`swcost=`; default 0).
+static SWITCH_COST_US: AtomicU64 = AtomicU64::new(0);
+pub fn set_switch_cost_us(us: u64) {
+    SWITCH_COST_US.store(us.min(10_000), Ordering::SeqCst);
+}
+pub fn set_sched_trace(on: bool) {
+    SCHED_TRACE.store(on, Ordering::SeqCst);
+}
+
+pub const DEFAULT_EEVDF_SLICE_MS: u64 = 3;
+static EEVDF_SLICE_MS: AtomicU64 = AtomicU64::new(DEFAULT_EEVDF_SLICE_MS);
+pub fn set_eevdf_slice_ms(ms: u64) {
+    EEVDF_SLICE_MS.store(ms.max(1), Ordering::SeqCst);
+}
+
+/// The slice this thread requests: `heevdf` lengthens it for `cpu` hints only.
+fn eevdf_request_ms(t: &Thread) -> u64 {
+    let r = EEVDF_SLICE_MS.load(Ordering::Relaxed);
+    if policy() == Policy::HintedEevdf && t.hint == Hint::Cpu {
+        r * hfair_mult()
+    } else {
+        r
+    }
+}
+
+fn eevdf_deadline(t: &Thread) -> u64 {
+    if t.deadline == 0 {
+        t.vruntime + ms_cycles(eevdf_request_ms(t))
+    } else {
+        t.deadline
+    }
+}
+
+/// Average vruntime of the runnable ordinary threads (EEVDF's V).
+fn eevdf_avg_vruntime(s: &Scheduler, now: u64) -> u64 {
+    let (mut sum, mut n) = (0u128, 0u128);
+    for t in s.threads.iter() {
+        if t.id != 0 && !t.system && matches!(t.state, State::Ready | State::Running) {
+            sum += eff_vruntime(t, now) as u128;
+            n += 1;
+        }
+    }
+    if n == 0 { 0 } else { (sum / n) as u64 }
 }
 
 /// Number of ordinary (non-idle, non-system) runnable threads.
@@ -650,26 +751,50 @@ fn fair_slice_for(s: &Scheduler, t: &Thread, pol: Policy) -> u64 {
 }
 
 /// The priority level the policy assigns this thread right now (0 = highest).
+/// `hverify`: the level the thread's measured behaviour supports, falling
+/// back to its hint when there is no behaviour yet.
+pub const DEFAULT_VERIFY_MS: u64 = 2;
+static VERIFY_MS: AtomicU64 = AtomicU64::new(DEFAULT_VERIFY_MS);
+pub fn set_verify_ms(ms: u64) {
+    VERIFY_MS.store(ms.max(1), Ordering::SeqCst);
+}
+
+fn verified_level(t: &Thread, now: u64) -> u8 {
+    let limit = ms_cycles(VERIFY_MS.load(Ordering::Relaxed));
+    let running = if t.state == State::Running { now.saturating_sub(t.dispatched_at) } else { 0 };
+    if t.burst + running > limit {
+        Hint::Cpu.level() // long burst in progress: behaving CPU-bound right now
+    } else if t.has_burst && t.last_burst <= limit {
+        Hint::Interactive.level() // last burst was short: behaved interactively
+    } else {
+        t.hint.level()
+    }
+}
+
+/// `hint`'s aging rule applied to a base level.
+fn aged_level(t: &Thread, base: u8, now: u64) -> u8 {
+    let aging = AGING_MS.load(Ordering::Relaxed) * timing::tsc_hz() / 1000;
+    let waited = now.saturating_sub(t.ready_since);
+    if t.state == State::Ready && aging > 0 && waited > aging {
+        if HINT_AGE_STEP.load(Ordering::Relaxed) {
+            // graded aging: up one level per aging period waited
+            let periods = (waited / aging).min(u8::MAX as u64) as u8;
+            base.saturating_sub(periods)
+        } else {
+            0
+        }
+    } else {
+        base
+    }
+}
+
 fn eff_level(t: &Thread, pol: Policy, now: u64) -> u8 {
     match pol {
         Policy::RoundRobin => 0,
-        Policy::Hinted => {
-            let aging = AGING_MS.load(Ordering::Relaxed) * timing::tsc_hz() / 1000;
-            let waited = now.saturating_sub(t.ready_since);
-            if t.state == State::Ready && aging > 0 && waited > aging {
-                if HINT_AGE_STEP.load(Ordering::Relaxed) {
-                    // graded aging: up one level per aging period waited
-                    let periods = (waited / aging).min(u8::MAX as u64) as u8;
-                    t.hint.level().saturating_sub(periods)
-                } else {
-                    0
-                }
-            } else {
-                t.hint.level()
-            }
-        }
+        Policy::Hinted => aged_level(t, t.hint.level(), now),
+        Policy::HintVerify => aged_level(t, verified_level(t, now), now),
         Policy::Mlfq | Policy::HintedMlfq => t.level,
-        Policy::Fair | Policy::HintedFair => 0,
+        Policy::Fair | Policy::HintedFair | Policy::Eevdf | Policy::HintedEevdf => 0,
     }
 }
 
@@ -691,6 +816,7 @@ fn pick(s: &Scheduler, pol: Policy, now: u64) -> Option<usize> {
     let n = s.threads.len();
     let cur = s.current;
     let mut best: Option<((u8, u64), usize)> = None;
+    let avg = if pol.is_eevdf() { eevdf_avg_vruntime(s, now) } else { 0 };
     for k in 1..=n {
         let i = (cur + k) % n;
         let t = &s.threads[i];
@@ -703,7 +829,15 @@ fn pick(s: &Scheduler, pol: Policy, now: u64) -> Option<usize> {
         }
         // (rank, then -- for `fair` only -- vruntime): smallest wins; exact
         // ties keep the round-robin order.
-        let vr = if pol.is_fair() && !t.system { eff_vruntime(t, now) } else { 0 };
+        let vr = if pol.is_eevdf() && !t.system {
+            // eligible threads first, by deadline; the rest after them, by vruntime
+            let v = eff_vruntime(t, now);
+            if v <= avg { eevdf_deadline(t) } else { u64::MAX / 2 + v / 2 }
+        } else if pol.is_fair() && !t.system {
+            eff_vruntime(t, now)
+        } else {
+            0
+        };
         let key = (rank(t, pol, now), vr);
         if best.map_or(true, |(b, _)| key < b) {
             best = Some((key, i));
@@ -745,9 +879,32 @@ fn schedule() {
             let ran = t0.saturating_sub(c.dispatched_at);
             c.cpu += ran;
             c.vruntime += ran;
+            c.burst += ran;
+            if matches!(c.state, State::Blocked | State::Sleeping) {
+                c.last_burst = c.burst;
+                c.has_burst = true;
+                c.burst = 0;
+            }
             if c.state == State::Running {
                 c.make_ready(t0, false);
                 c.preempts += 1;
+            }
+        }
+        if SCHED_TRACE.load(Ordering::Relaxed) {
+            let t = &s.threads[next];
+            let waited = t0.saturating_sub(t.ready_since);
+            if t.woke && waited > ms_cycles(1) {
+                let us = |c: u64| timing::cycles_to_us(c);
+                let avg = eevdf_avg_vruntime(&s, t0);
+                crate::serial_println!("TRACE dispatch id={} hint={} waited_us={} avg_us={} min_us={}",
+                    t.id, t.hint.name(), us(waited), us(avg), us(s.min_vruntime));
+                for u in s.threads.iter() {
+                    if u.id != 0 && !u.system && matches!(u.state, State::Ready | State::Running) {
+                        crate::serial_println!("TRACE   id={} hint={} state={} v_us={} dl_us={} woke={}",
+                            u.id, u.hint.name(), u.state.name(), us(eff_vruntime(u, t0)),
+                            us(eevdf_deadline(u)), u.woke);
+                    }
+                }
             }
         }
         {
@@ -789,6 +946,16 @@ fn schedule() {
     }; // lock released BEFORE switching: the thread we switch to will want it
     CTX_SWITCHES.fetch_add(1, Ordering::Relaxed);
     SCHED_CYCLES.fetch_add(timing::now() - t0, Ordering::Relaxed);
+    // `swcost=` in bench: a stand-in for the cache and TLB refill a real switch
+    // costs and the emulator doesn't model. Spent after the decision, so it is
+    // charged to the incoming thread (as refill would be), not to `sched_us`.
+    let cost = SWITCH_COST_US.load(Ordering::Relaxed);
+    if cost > 0 {
+        let end = timing::now() + cost * timing::tsc_hz() / 1_000_000;
+        while timing::now() < end {
+            core::hint::spin_loop();
+        }
+    }
     // Give the incoming thread its own address space (user processes have
     // private page tables) and kernel-entry stack before we run it.
     crate::usermode::on_switch_to(next_id);
@@ -860,22 +1027,68 @@ pub fn on_tick() {
                 }
             }
             let my_level = eff_level(&s.threads[cur], pol, now);
-            let slice = if pol.is_fair() {
+            let slice = if pol.is_eevdf() {
+                eevdf_request_ms(&s.threads[cur])
+            } else if pol.is_fair() {
                 fair_slice_for(&s, &s.threads[cur], pol)
             } else {
                 quantum_for(pol, my_level)
             };
-            if s.threads[cur].slice_used >= slice {
+            if pol.is_eevdf() {
+                // A request is served when the thread's vruntime reaches its
+                // deadline, however often it was preempted on the way. (Counting
+                // consecutive ticks instead left stale deadlines in the past after
+                // preemptions, which blocked later wake-ups: devlog 050.)
+                let v = eff_vruntime(&s.threads[cur], now);
+                if v >= eevdf_deadline(&s.threads[cur]) {
+                    expired = true;
+                    let req = ms_cycles(eevdf_request_ms(&s.threads[cur]));
+                    s.threads[cur].deadline = v + req;
+                }
+            } else if s.threads[cur].slice_used >= slice {
                 expired = true;
+            }
+            // `eevdf`: preempt for an eligible thread with an earlier deadline.
+            if pol.is_eevdf() && !s.threads[cur].system {
+                let avg = eevdf_avg_vruntime(&s, now);
+                let cur_dl = eevdf_deadline(&s.threads[cur]);
+                if SCHED_TRACE.load(Ordering::Relaxed) {
+                    let us = |c: u64| timing::cycles_to_us(c);
+                    for t in s.threads.iter().filter(|t| t.state == State::Ready && t.woke && !t.system) {
+                        crate::serial_println!(
+                            "TICK cur={} cur_v_us={} cur_dl_us={} | ready id={} v_us={} dl_us={} avg_us={} eligible={} earlier={}",
+                            s.threads[cur].id, us(eff_vruntime(&s.threads[cur], now)), us(cur_dl), t.id,
+                            us(t.vruntime), us(eevdf_deadline(t)), us(avg), t.vruntime <= avg,
+                            eevdf_deadline(t) < cur_dl);
+                    }
+                }
+                if s.threads.iter().any(|t| {
+                    t.id != 0
+                        && !t.system
+                        && t.state == State::Ready
+                        && t.vruntime <= avg
+                        && eevdf_deadline(t) < cur_dl
+                }) {
+                    expired = true;
+                }
             }
             // `fair`: a thread woken since it last ran preempts if it is more
             // than the wake-up granularity behind; any thread preempts if it
             // has fallen a whole slice behind.
-            if pol.is_fair() && !s.threads[cur].system {
+            if pol.is_fair() && !pol.is_eevdf() && !s.threads[cur].system {
                 let cur_vr = eff_vruntime(&s.threads[cur], now);
                 let gran = ms_cycles(FAIR_GRAN_MS.load(Ordering::Relaxed));
                 let slice_c = ms_cycles(slice);
                 let lag_rule = FAIR_SLICE_LAG.load(Ordering::Relaxed);
+                if SCHED_TRACE.load(Ordering::Relaxed) {
+                    let us = |c: u64| timing::cycles_to_us(c);
+                    for t in s.threads.iter().filter(|t| t.state == State::Ready && t.woke && !t.system) {
+                        crate::serial_println!(
+                            "FTICK cur={} cur_v_us={} slice_used={} | ready id={} v_us={} preempt={}",
+                            s.threads[cur].id, us(cur_vr), s.threads[cur].slice_used, t.id, us(t.vruntime),
+                            t.vruntime + gran < cur_vr);
+                    }
+                }
                 if s.threads.iter().any(|t| {
                     t.id != 0
                         && !t.system

@@ -989,7 +989,7 @@ pub fn harden() -> (bool, bool, bool) {
     let mut efer = Msr::new(0xC000_0080);
     unsafe { efer.write(efer.read() | (1 << 11)) };
 
-    let leaf7 = unsafe { __cpuid_count(7, 0) };
+    let leaf7 = __cpuid_count(7, 0);
     let smep = leaf7.ebx & (1 << 7) != 0;
     let smap = leaf7.ebx & (1 << 20) != 0;
     unsafe {
@@ -2027,11 +2027,6 @@ fn sys_readkey() -> u64 {
 //
 // The loader validates before anything runs: magic, hex digits, non-empty,
 // and the size limit.
-
-/// Parse an AXE1 text file into machine code.
-pub fn parse_axe(text: &str) -> Result<Vec<u8>, &'static str> {
-    parse_axe_full(text).map(|(code, _)| code)
-}
 
 /// Parse an AXE1 file into machine code plus its scheduling hint. A program may
 /// declare what kind of work it does with a `hint=cpu|io|interactive` token

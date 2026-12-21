@@ -1,0 +1,36 @@
+timing=icount shift=3,sleep=off
+cpu=default
+bin=target/x86_64-unknown-none/release/bootimage-aetheros_kernel.bin
+
+# EEVDF (Linux's scheduler since 6.6) as a baseline, and hints as EEVDF slice
+# requests (heevdf: a cpu hint multiplies the request by 4, like Linux's per-task
+# slice attribute). Default request 3 ms. 5 seeds.
+# PREDICTIONS, WRITTEN BEFORE ANY EEVDF RUN (reference: fair interactive p95 3-6 us;
+# fair cpu4 switches 1,295):
+#   E1. eevdf matches fair on interactive latency: p95 <= 100 us in all, interactive
+#       and scale10 (a woken sleeper has low vruntime, so it is eligible with an early
+#       deadline and preempts at once).
+#   E2. eevdf's switches on cpu4 are about 2/3 of fair's (3 ms requests vs fair's
+#       2 ms slices with 4 threads): 860 +-25%.
+#   E3. heevdf cuts cpu4 switches to about 1/4 of eevdf's (+-30%) with interactive
+#       p95 still <= 100 us in all and scale10.
+#   E4. heevdf with WRONG hints keeps interactive p95 <= 100 us in all (hints never
+#       change eligibility or ordering, only request length).
+#   E5. makespan within 1% across fair, eevdf and heevdf in every workload.
+#   E6. eevdf's cpu4 switches fall roughly in proportion to the request:
+#       eslice=1 ~3x and eslice=6 ~0.5x the default's (+-30%).
+repeat 5 bench all eevdf
+repeat 5 bench interactive eevdf
+repeat 5 bench scale10 eevdf
+repeat 5 bench cpu4 eevdf
+repeat 5 bench mixed eevdf
+repeat 5 bench all heevdf
+repeat 5 bench scale10 heevdf
+repeat 5 bench cpu4 heevdf
+repeat 5 bench all heevdf hints=wrong
+repeat 5 bench all fair
+repeat 5 bench scale10 fair
+repeat 5 bench cpu4 fair
+repeat 5 bench cpu4 eevdf eslice=1
+repeat 5 bench cpu4 eevdf eslice=6
+poweroff

@@ -56,8 +56,3 @@ pub fn cycles_to_us(cycles: u64) -> u64 {
     }
     ((cycles as u128 * 1_000_000) / hz as u128) as u64
 }
-
-/// Microseconds since calibration.
-pub fn uptime_us() -> u64 {
-    cycles_to_us(now().saturating_sub(BOOT_TSC.load(Ordering::Relaxed)))
-}
