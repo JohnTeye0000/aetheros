@@ -14,10 +14,23 @@ and when does it make things worse? Programs written in
 teaching language, are compiled to native x86-64 by a backend in that repo, which
 attaches a hint inferred from the source.
 
-**Paper:** [*What Should the Scheduler Know? Compiler-Derived Behavioral Hints in a From-Scratch x86-64 Operating System*](paper/paper.pdf) · DOI: `[PENDING: Zenodo DOI]`
+**Paper:** [*What Should the Scheduler Know? Compiler-Derived Behavioral Hints in a From-Scratch x86-64 Operating System*](paper/paper.pdf) · DOI: [10.5281/zenodo.25498872](https://doi.org/10.5281/zenodo.25498872)
 **Timeline:** June 2026 to November 2026 · **License:** MIT
 
 ![AetherOS demo recording (QEMU)](demo/demo.gif)
+
+## Try it in two minutes
+
+```bash
+git clone https://github.com/JohnTeye0000/aetheros && cd aetheros
+rustup component add rust-src llvm-tools-preview && cargo install bootimage
+cargo run
+```
+
+QEMU opens with the kernel's shell. Type `help`, `run` (lists the ring-3 programs), or
+`bench all hfair` to schedule a mixed workload and print CSV. `./reproduce.sh`
+builds the release image and runs the 38 end-to-end checks; `./reproduce.sh full`
+reruns every experiment behind the paper.
 
 ## Research summary
 
